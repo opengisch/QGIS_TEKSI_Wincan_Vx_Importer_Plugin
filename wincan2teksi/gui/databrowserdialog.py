@@ -41,6 +41,7 @@ from qgis.gui import QgsGui, QgsAttributeEditorContext, QgisInterface, QgsMessag
 
 from wincan2teksi.core.settings import Settings
 from wincan2teksi.core.exceptions import W2TLayerNotFound
+from wincan2teksi.core.fields import fits, set_attribute, truncated
 from wincan2teksi.core.section import find_section, section_at_id
 from wincan2teksi.core.vsacode import (
     damage_code_to_vl,
@@ -449,23 +450,34 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                                 )
                                 # mf['identifier'] = i_id  # use custom id to retrieve feature
                                 mf["maintenance_event_type"] = "examination"
-                                mf["kind"] = 4564  # vl_maintenance_event_kind: inspection
+                                # vl_maintenance_event_kind: inspection (QGEP only, in TWW
+                                # the kind of an examination is its class)
+                                set_attribute(mf, "kind", 4564)
                                 mf["operator"] = inspection.operator
                                 mf["time_point"] = inspection.start_date
                                 mf["remark"] = ""
                                 mf["status"] = 2550  # vl_maintenance_event: accomplished
-                                mf["inspected_length"] = section.section_length
+                                set_attribute(mf, "inspected_length", section.section_length)
                                 pdf_path = self.pdf_path_widget.filePath()
-                                if section.pdf_page is not None:
-                                    mf["base_data"] = f"{pdf_path}#page={section.pdf_page}"
-                                else:
-                                    mf["base_data"] = pdf_path
+                                page = (
+                                    f"#page={section.pdf_page}"
+                                    if section.pdf_page is not None
+                                    else ""
+                                )
+                                base_data = f"{pdf_path}{page}"
+                                if not fits(mf, "base_data", base_data):
+                                    # TWW allows 50 characters: relative to the project folder
+                                    data_path = self.data_path_line_edit.filePath()
+                                    base_data = os.path.relpath(pdf_path, data_path) + page
+                                    if not fits(mf, "base_data", base_data):
+                                        base_data = os.path.basename(pdf_path) + page
+                                mf["base_data"] = base_data
                                 if self.relationWidgetWrapper is not None:
                                     mf["fk_operating_company"] = self.relationWidgetWrapper.value()
                                 if inspection.direction == 1:
-                                    mf["fk_reach_point"] = rf["rp_from_obj_id"]
+                                    set_attribute(mf, "fk_reach_point", rf["rp_from_obj_id"])
                                 else:
-                                    mf["fk_reach_point"] = rf["rp_to_obj_id"]
+                                    set_attribute(mf, "fk_reach_point", rf["rp_to_obj_id"])
 
                                 features[rf["ws_obj_id"]] = {
                                     "maintenance": QgsFeature(mf),
@@ -616,10 +628,15 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                                     damage_layer.fields().indexFromName("obj_id")
                                 )
                                 df["damage_type"] = "channel"
-                                df["comments"] = observation.text
+                                comments = truncated(df, "comments", observation.text)
+                                if comments != observation.text:
+                                    logger.warning(
+                                        f"Comment cut to {len(comments)} characters: {observation.text}"
+                                    )
+                                df["comments"] = comments
                                 df["single_damage_class"] = single_damage_class
                                 df["channel_damage_code"] = channel_damage_code
-                                df["distance"] = distance
+                                set_attribute(df, "distance", distance)
                                 df["video_counter"] = observation.mpeg_position
                                 # media files
                                 mms = observation.mmfiles
@@ -679,7 +696,10 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                                         if mf[1] in videos:
                                             continue
                                         if mf[0] == "video":
-                                            maintenance["videonumber"] = mf[1]
+                                            # the video is also a file of the examination:
+                                            # its name is left out where too long (TWW: 20)
+                                            if fits(maintenance, "videonumber", mf[1]):
+                                                set_attribute(maintenance, "videonumber", mf[1])
 
                                             of = QgsFeature()
                                             init_fields = file_layer.fields()
@@ -688,7 +708,8 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                                             of["obj_id"] = file_layer.dataProvider().defaultValue(
                                                 file_layer.fields().indexFromName("obj_id")
                                             )
-                                            of["class"] = 3825  # i.e. maintenance event
+                                            # i.e. maintenance event
+                                            set_attribute(of, "class", 3825)
                                             of["kind"] = 3775  # i.e. video
                                             of["object"] = maintenance["obj_id"]
                                             of["identifier"] = mf[1]
@@ -804,7 +825,7 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                                         of["obj_id"] = file_layer.dataProvider().defaultValue(
                                             file_layer.fields().indexFromName("obj_id")
                                         )
-                                        of["class"] = 3871  # i.e. damage
+                                        set_attribute(of, "class", 3871)  # i.e. damage
                                         of["kind"] = (
                                             3772 if mf[0] == "picture" else 3775
                                         )  # i.e. video
@@ -878,17 +899,20 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                                 init_fields = join_layer.fields()
                                 jf.setFields(init_fields)
                                 jf.initAttributes(init_fields.size())
-                                jf["obj_id"] = join_layer.dataProvider().defaultValue(
-                                    join_layer.fields().indexFromName("obj_id")
-                                )
+                                # the key is obj_id in QGEP, a generated id in TWW
+                                join_key = (
+                                    join_layer.primaryKeyAttributes()
+                                    or [join_layer.fields().indexFromName("obj_id")]
+                                )[0]
+                                jf[join_key] = join_layer.dataProvider().defaultValue(join_key)
                                 jf["fk_wastewater_structure"] = ws_obj_id
                                 jf["fk_maintenance_event"] = maintenance["obj_id"]
                                 ok = join_layer.addFeature(jf)
                                 if ok:
-                                    added_features[join_layer.id()].append(jf["obj_id"])
+                                    added_features[join_layer.id()].append(jf[join_key])
                                     logger.debug(
                                         "adding feature to join layer (fid: {}): ok".format(
-                                            jf["obj_id"]
+                                            jf[join_key]
                                         )
                                     )
                                 else:
@@ -900,7 +924,7 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                                     message = (
                                         self.tr(
                                             "error adding feature to join layer (fid: {fid}): error. "
-                                        ).format(fid=jf["obj_id"])
+                                        ).format(fid=jf[join_key])
                                         + f"{_fields}"
                                     )
                                     logger.error(message)
