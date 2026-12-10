@@ -637,7 +637,16 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                                 df["single_damage_class"] = single_damage_class
                                 df["channel_damage_code"] = channel_damage_code
                                 set_attribute(df, "distance", distance)
-                                df["video_counter"] = observation.mpeg_position
+                                # clock positions: a damage at one position starts and ends there
+                                clock_begin = observation.clock_position_1
+                                clock_end = observation.clock_position_2
+                                if clock_end is None:
+                                    clock_end = clock_begin
+                                set_attribute(df, "damage_begin", clock_begin)
+                                set_attribute(df, "damage_end", clock_end)
+                                # time counter of the observation in the video, e.g. 00:04:44.46
+                                if fits(df, "video_counter", observation.time):
+                                    df["video_counter"] = observation.time
                                 # media files
                                 mms = observation.mmfiles
                                 # get wastewater structure id
