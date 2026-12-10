@@ -81,6 +81,12 @@ def read_data(file: str) -> WinCanData:
     file_path = Path(file)
 
     meta_path = file_path.with_name(file_path.stem + "_meta" + file_path.suffix)
+    if not meta_path.exists():
+        # Wincan names it <project>_Meta.db3: find it whatever the case of the file system
+        meta_name = meta_path.name.lower()
+        meta_path = next(
+            (p for p in file_path.parent.iterdir() if p.name.lower() == meta_name), meta_path
+        )
     operators = {}
     if not meta_path.exists():
         logger.warning(f"Meta file {meta_path} does not exist.")
