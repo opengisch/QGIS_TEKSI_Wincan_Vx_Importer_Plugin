@@ -370,6 +370,9 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
             self.hide_progress()
             return
         features = {}  # dictionnary with waste water structure id (reach) as key, and as values: a dict with maintenance event and damages
+        # key in features of the current examination of each structure: another inspection
+        # of a structure already examined in this import gets its own key
+        current_keys = {}
 
         for p_id in self.projects.keys():
             previous_section_imported = True
@@ -479,7 +482,12 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                                 else:
                                     set_attribute(mf, "fk_reach_point", rf["rp_to_obj_id"])
 
-                                features[rf["ws_obj_id"]] = {
+                                key = rf["ws_obj_id"]
+                                if key in features:
+                                    key = (rf["ws_obj_id"], i_id)
+                                current_keys[rf["ws_obj_id"]] = key
+                                features[key] = {
+                                    "ws_obj_id": rf["ws_obj_id"],
                                     "maintenance": QgsFeature(mf),
                                     "damages": [],
                                     "media": [],
@@ -651,11 +659,12 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                                 mms = observation.mmfiles
                                 # get wastewater structure id
                                 ws_obj_id = reach_features[reach_index]["ws_obj_id"]
-                                features[ws_obj_id]["damages"].append(df)
-                                features[ws_obj_id]["media"].append(mms)
+                                key = current_keys[ws_obj_id]
+                                features[key]["damages"].append(df)
+                                features[key]["media"].append(mms)
                                 if observation.rate is not None:
                                     structure_condition = min(structure_condition, observation.rate)
-                                features[ws_obj_id]["structure_condition"] = structure_condition
+                                features[key]["structure_condition"] = structure_condition
                 self.progressBar.setValue(i)
                 i += 1
 
@@ -685,11 +694,12 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                             if wsl is not None:
                                 wsl.startEditing()
                             i = 0
-                            for ws_obj_id, elements in features.items():
+                            for elements in features.values():
                                 QCoreApplication.processEvents()
                                 if self.cancel:
                                     raise InterruptedError("Import cancelled by user")
 
+                                ws_obj_id = elements["ws_obj_id"]
                                 maintenance = elements["maintenance"]
                                 damages = elements["damages"]
                                 media = elements["media"]
