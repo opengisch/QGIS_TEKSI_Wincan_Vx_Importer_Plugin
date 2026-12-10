@@ -213,9 +213,9 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                         " any match.\n\n{details}\n\n"
                         "Do you want to continue anyway?"
                     ).format(channel=channel, details=details),
-                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 )
-                if reply != QMessageBox.Yes:
+                if reply != QMessageBox.StandardButton.Yes:
                     return
 
         self.sectionWidget.setEnabled(False)
@@ -256,9 +256,9 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                     self.tr(
                         "Performing a new search will remove all previous matching data. Do you want to continue?"
                     ),
-                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 )
-                if reply != QMessageBox.Yes:
+                if reply != QMessageBox.StandardButton.Yes:
                     self.progressBar.hide()
                     self.cancelButton.hide()
                     self.importButton.show()
@@ -594,12 +594,14 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                                             c2=section.to_node,
                                             message=message,
                                         ),
-                                        QMessageBox.Yes | QMessageBox.YesToAll | QMessageBox.No,
+                                        QMessageBox.StandardButton.Yes
+                                        | QMessageBox.StandardButton.YesToAll
+                                        | QMessageBox.StandardButton.No,
                                     )
-                                    if reply == QMessageBox.No:
+                                    if reply == QMessageBox.StandardButton.No:
                                         self.hide_progress()
                                         return
-                                    elif reply == QMessageBox.YesToAll:
+                                    elif reply == QMessageBox.StandardButton.YesToAll:
                                         always_skip_invalid_codes = True
 
                                     if single_damage_class is None:
@@ -981,12 +983,14 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
             self.tr("Media file does not exist:\n{file}\n\nDo you want to continue?").format(
                 file=file_path
             ),
-            QMessageBox.Yes | QMessageBox.YesToAll | QMessageBox.No,
+            QMessageBox.StandardButton.Yes
+            | QMessageBox.StandardButton.YesToAll
+            | QMessageBox.StandardButton.No,
         )
 
-        if reply == QMessageBox.No:
+        if reply == QMessageBox.StandardButton.No:
             return False, skip_missing_files
-        elif reply == QMessageBox.YesToAll:
+        elif reply == QMessageBox.StandardButton.YesToAll:
             return True, True
         else:  # Yes
             return True, skip_missing_files
