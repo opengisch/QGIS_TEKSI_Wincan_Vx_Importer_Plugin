@@ -50,6 +50,7 @@ from wincan2teksi.core.vsacode import (
     structure_condition_2_damage_level,
 )
 from wincan2teksi.core.layer_edit import edit
+from wincan2teksi.core.objects.observation import vsa_video_counter
 from wincan2teksi.core.read_data import WinCanData
 from wincan2teksi.gui.logs_widget import LogsWidget
 from wincan2teksi.gui.settings_dialog import SettingsDialog
@@ -652,9 +653,11 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                                     clock_end = clock_begin
                                 set_attribute(df, "damage_begin", clock_begin)
                                 set_attribute(df, "damage_end", clock_end)
-                                # time counter of the observation in the video, e.g. 00:04:44.46
-                                if fits(df, "video_counter", observation.time):
-                                    df["video_counter"] = observation.time
+                                # time counter of the observation in the video, 00:04:44.46 in
+                                # Wincan, 00:04:44:11 (hh:mm:ss:ff, 25 frames/s) in VSA-KEK
+                                video_counter = vsa_video_counter(observation.time)
+                                if fits(df, "video_counter", video_counter):
+                                    df["video_counter"] = video_counter
                                 # media files
                                 mms = observation.mmfiles
                                 # get wastewater structure id

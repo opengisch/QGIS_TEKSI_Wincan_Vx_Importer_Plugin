@@ -1,6 +1,23 @@
+import re
+
+# frames per second of the video counter of VSA-KEK (hh:mm:ss:ff, ff from 0 to 24)
+VSA_FRAMES_PER_SECOND = 25
+
+
 def _format_obs_value(quantity, unit):
     parts = [str(v) for v in (quantity, unit) if v is not None]
     return " ".join(parts) if parts else None
+
+
+def vsa_video_counter(time: str):
+    """The Wincan time counter (hh:mm:ss or hh:mm:ss.ss) as a VSA-KEK video counter
+    (hh:mm:ss:ff), or None if it is not a time."""
+    match = re.fullmatch(r"(\d{1,2}):(\d{2}):(\d{2})(?:\.(\d+))?", (time or "").strip())
+    if match is None:
+        return None
+    hours, minutes, seconds, fraction = match.groups()
+    frames = int(float(f"0.{fraction or 0}") * VSA_FRAMES_PER_SECOND)
+    return f"{int(hours):02d}:{minutes}:{seconds}:{frames:02d}"
 
 
 class Observation:
