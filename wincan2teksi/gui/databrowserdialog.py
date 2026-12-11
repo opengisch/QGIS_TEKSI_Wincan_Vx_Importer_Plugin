@@ -41,6 +41,7 @@ from qgis.gui import QgsGui, QgsAttributeEditorContext, QgisInterface, QgsMessag
 
 from wincan2teksi.core.settings import Settings
 from wincan2teksi.core.exceptions import W2TLayerNotFound
+from wincan2teksi.core.fields import fits, set_attribute, truncated
 from wincan2teksi.core.section import find_section, section_at_id
 from wincan2teksi.core.vsacode import (
     damage_code_to_vl,
@@ -49,6 +50,7 @@ from wincan2teksi.core.vsacode import (
     structure_condition_2_damage_level,
 )
 from wincan2teksi.core.layer_edit import edit
+from wincan2teksi.core.objects.observation import vsa_video_counter
 from wincan2teksi.core.read_data import WinCanData
 from wincan2teksi.gui.logs_widget import LogsWidget
 from wincan2teksi.gui.settings_dialog import SettingsDialog
@@ -213,9 +215,9 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                         " any match.\n\n{details}\n\n"
                         "Do you want to continue anyway?"
                     ).format(channel=channel, details=details),
-                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 )
-                if reply != QMessageBox.Yes:
+                if reply != QMessageBox.StandardButton.Yes:
                     return
 
         self.sectionWidget.setEnabled(False)
@@ -256,9 +258,9 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                     self.tr(
                         "Performing a new search will remove all previous matching data. Do you want to continue?"
                     ),
-                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 )
-                if reply != QMessageBox.Yes:
+                if reply != QMessageBox.StandardButton.Yes:
                     self.progressBar.hide()
                     self.cancelButton.hide()
                     self.importButton.show()
@@ -369,6 +371,9 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
             self.hide_progress()
             return
         features = {}  # dictionnary with waste water structure id (reach) as key, and as values: a dict with maintenance event and damages
+        # key in features of the current examination of each structure: another inspection
+        # of a structure already examined in this import gets its own key
+        current_keys = {}
 
         for p_id in self.projects.keys():
             previous_section_imported = True
@@ -449,25 +454,41 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                                 )
                                 # mf['identifier'] = i_id  # use custom id to retrieve feature
                                 mf["maintenance_event_type"] = "examination"
-                                mf["kind"] = 4564  # vl_maintenance_event_kind: inspection
+                                # vl_maintenance_event_kind: inspection (QGEP only, in TWW
+                                # the kind of an examination is its class)
+                                set_attribute(mf, "kind", 4564)
                                 mf["operator"] = inspection.operator
                                 mf["time_point"] = inspection.start_date
                                 mf["remark"] = ""
                                 mf["status"] = 2550  # vl_maintenance_event: accomplished
-                                mf["inspected_length"] = section.section_length
+                                set_attribute(mf, "inspected_length", section.section_length)
                                 pdf_path = self.pdf_path_widget.filePath()
-                                if section.pdf_page is not None:
-                                    mf["base_data"] = f"{pdf_path}#page={section.pdf_page}"
-                                else:
-                                    mf["base_data"] = pdf_path
+                                page = (
+                                    f"#page={section.pdf_page}"
+                                    if section.pdf_page is not None
+                                    else ""
+                                )
+                                base_data = f"{pdf_path}{page}"
+                                if not fits(mf, "base_data", base_data):
+                                    # TWW allows 50 characters: relative to the project folder
+                                    data_path = self.data_path_line_edit.filePath()
+                                    base_data = os.path.relpath(pdf_path, data_path) + page
+                                    if not fits(mf, "base_data", base_data):
+                                        base_data = os.path.basename(pdf_path) + page
+                                mf["base_data"] = base_data
                                 if self.relationWidgetWrapper is not None:
                                     mf["fk_operating_company"] = self.relationWidgetWrapper.value()
                                 if inspection.direction == 1:
-                                    mf["fk_reach_point"] = rf["rp_from_obj_id"]
+                                    set_attribute(mf, "fk_reach_point", rf["rp_from_obj_id"])
                                 else:
-                                    mf["fk_reach_point"] = rf["rp_to_obj_id"]
+                                    set_attribute(mf, "fk_reach_point", rf["rp_to_obj_id"])
 
-                                features[rf["ws_obj_id"]] = {
+                                key = rf["ws_obj_id"]
+                                if key in features:
+                                    key = (rf["ws_obj_id"], i_id)
+                                current_keys[rf["ws_obj_id"]] = key
+                                features[key] = {
+                                    "ws_obj_id": rf["ws_obj_id"],
                                     "maintenance": QgsFeature(mf),
                                     "damages": [],
                                     "media": [],
@@ -594,12 +615,14 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                                             c2=section.to_node,
                                             message=message,
                                         ),
-                                        QMessageBox.Yes | QMessageBox.YesToAll | QMessageBox.No,
+                                        QMessageBox.StandardButton.Yes
+                                        | QMessageBox.StandardButton.YesToAll
+                                        | QMessageBox.StandardButton.No,
                                     )
-                                    if reply == QMessageBox.No:
+                                    if reply == QMessageBox.StandardButton.No:
                                         self.hide_progress()
                                         return
-                                    elif reply == QMessageBox.YesToAll:
+                                    elif reply == QMessageBox.StandardButton.YesToAll:
                                         always_skip_invalid_codes = True
 
                                     if single_damage_class is None:
@@ -614,20 +637,37 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                                     damage_layer.fields().indexFromName("obj_id")
                                 )
                                 df["damage_type"] = "channel"
-                                df["comments"] = observation.text
+                                comments = truncated(df, "comments", observation.text)
+                                if comments != observation.text:
+                                    logger.warning(
+                                        f"Comment cut to {len(comments)} characters: {observation.text}"
+                                    )
+                                df["comments"] = comments
                                 df["single_damage_class"] = single_damage_class
                                 df["channel_damage_code"] = channel_damage_code
-                                df["distance"] = distance
-                                df["video_counter"] = observation.mpeg_position
+                                set_attribute(df, "distance", distance)
+                                # clock positions: a damage at one position starts and ends there
+                                clock_begin = observation.clock_position_1
+                                clock_end = observation.clock_position_2
+                                if clock_end is None:
+                                    clock_end = clock_begin
+                                set_attribute(df, "damage_begin", clock_begin)
+                                set_attribute(df, "damage_end", clock_end)
+                                # time counter of the observation in the video, 00:04:44.46 in
+                                # Wincan, 00:04:44:11 (hh:mm:ss:ff, 25 frames/s) in VSA-KEK
+                                video_counter = vsa_video_counter(observation.time)
+                                if fits(df, "video_counter", video_counter):
+                                    df["video_counter"] = video_counter
                                 # media files
                                 mms = observation.mmfiles
                                 # get wastewater structure id
                                 ws_obj_id = reach_features[reach_index]["ws_obj_id"]
-                                features[ws_obj_id]["damages"].append(df)
-                                features[ws_obj_id]["media"].append(mms)
+                                key = current_keys[ws_obj_id]
+                                features[key]["damages"].append(df)
+                                features[key]["media"].append(mms)
                                 if observation.rate is not None:
                                     structure_condition = min(structure_condition, observation.rate)
-                                features[ws_obj_id]["structure_condition"] = structure_condition
+                                features[key]["structure_condition"] = structure_condition
                 self.progressBar.setValue(i)
                 i += 1
 
@@ -657,11 +697,12 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                             if wsl is not None:
                                 wsl.startEditing()
                             i = 0
-                            for ws_obj_id, elements in features.items():
+                            for elements in features.values():
                                 QCoreApplication.processEvents()
                                 if self.cancel:
                                     raise InterruptedError("Import cancelled by user")
 
+                                ws_obj_id = elements["ws_obj_id"]
                                 maintenance = elements["maintenance"]
                                 damages = elements["damages"]
                                 media = elements["media"]
@@ -677,7 +718,10 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                                         if mf[1] in videos:
                                             continue
                                         if mf[0] == "video":
-                                            maintenance["videonumber"] = mf[1]
+                                            # the video is also a file of the examination:
+                                            # its name is left out where too long (TWW: 20)
+                                            if fits(maintenance, "videonumber", mf[1]):
+                                                set_attribute(maintenance, "videonumber", mf[1])
 
                                             of = QgsFeature()
                                             init_fields = file_layer.fields()
@@ -686,7 +730,8 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                                             of["obj_id"] = file_layer.dataProvider().defaultValue(
                                                 file_layer.fields().indexFromName("obj_id")
                                             )
-                                            of["class"] = 3825  # i.e. maintenance event
+                                            # i.e. maintenance event
+                                            set_attribute(of, "class", 3825)
                                             of["kind"] = 3775  # i.e. video
                                             of["object"] = maintenance["obj_id"]
                                             of["identifier"] = mf[1]
@@ -802,7 +847,7 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                                         of["obj_id"] = file_layer.dataProvider().defaultValue(
                                             file_layer.fields().indexFromName("obj_id")
                                         )
-                                        of["class"] = 3871  # i.e. damage
+                                        set_attribute(of, "class", 3871)  # i.e. damage
                                         of["kind"] = (
                                             3772 if mf[0] == "picture" else 3775
                                         )  # i.e. video
@@ -876,17 +921,20 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                                 init_fields = join_layer.fields()
                                 jf.setFields(init_fields)
                                 jf.initAttributes(init_fields.size())
-                                jf["obj_id"] = join_layer.dataProvider().defaultValue(
-                                    join_layer.fields().indexFromName("obj_id")
-                                )
+                                # the key is obj_id in QGEP, a generated id in TWW
+                                join_key = (
+                                    join_layer.primaryKeyAttributes()
+                                    or [join_layer.fields().indexFromName("obj_id")]
+                                )[0]
+                                jf[join_key] = join_layer.dataProvider().defaultValue(join_key)
                                 jf["fk_wastewater_structure"] = ws_obj_id
                                 jf["fk_maintenance_event"] = maintenance["obj_id"]
                                 ok = join_layer.addFeature(jf)
                                 if ok:
-                                    added_features[join_layer.id()].append(jf["obj_id"])
+                                    added_features[join_layer.id()].append(jf[join_key])
                                     logger.debug(
                                         "adding feature to join layer (fid: {}): ok".format(
-                                            jf["obj_id"]
+                                            jf[join_key]
                                         )
                                     )
                                 else:
@@ -898,7 +946,7 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
                                     message = (
                                         self.tr(
                                             "error adding feature to join layer (fid: {fid}): error. "
-                                        ).format(fid=jf["obj_id"])
+                                        ).format(fid=jf[join_key])
                                         + f"{_fields}"
                                     )
                                     logger.error(message)
@@ -981,12 +1029,14 @@ class DataBrowserDialog(QDialog, Ui_DataBrowserDialog):
             self.tr("Media file does not exist:\n{file}\n\nDo you want to continue?").format(
                 file=file_path
             ),
-            QMessageBox.Yes | QMessageBox.YesToAll | QMessageBox.No,
+            QMessageBox.StandardButton.Yes
+            | QMessageBox.StandardButton.YesToAll
+            | QMessageBox.StandardButton.No,
         )
 
-        if reply == QMessageBox.No:
+        if reply == QMessageBox.StandardButton.No:
             return False, skip_missing_files
-        elif reply == QMessageBox.YesToAll:
+        elif reply == QMessageBox.StandardButton.YesToAll:
             return True, True
         else:  # Yes
             return True, skip_missing_files
